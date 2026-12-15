@@ -32,6 +32,7 @@
     <Reference Include="Bouncyrock.TaleSpire.Runtime"><HintPath>$(Managed)/Bouncyrock.TaleSpire.Runtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Bouncyrock.TaleSpire.DataModel.Runtime"><HintPath>$(Managed)/Bouncyrock.TaleSpire.DataModel.Runtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Bouncyrock.TaleSpire.CommonTypes"><HintPath>$(Managed)/Bouncyrock.TaleSpire.CommonTypes.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Bouncyrock.BouncePackage.TaleSpire.Runtime"><HintPath>$(Managed)/Bouncyrock.BouncePackage.TaleSpire.Runtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="BounceCore"><HintPath>$(Managed)/BounceCore.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Bouncyrock.BouncePackage.Runtime"><HintPath>$(Managed)/Bouncyrock.BouncePackage.Runtime.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>

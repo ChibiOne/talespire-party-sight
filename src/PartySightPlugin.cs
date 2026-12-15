@@ -19,6 +19,7 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using Bounce.Singletons;
+using Bounce.TaleSpire.AssetManagement;
 using DataModel;
 using HarmonyLib;
 using Unity.Collections;
@@ -33,7 +34,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.4.0";
+        public const string Version = "0.5.0";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -45,7 +46,8 @@ namespace PartySight
         private ConfigEntry<bool> _enabled;
         private ConfigEntry<KeyboardShortcut> _toggleKey;
         private ConfigEntry<float> _refreshSeconds;
-        private ConfigEntry<int> _revealMargin;
+        private ConfigEntry<float> _propMargin;
+        private ConfigEntry<float> _tileMargin;
 
         private static readonly FieldInfo ZonesField = typeof(Board).GetField("_zones", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo GetFowData = typeof(Zone).GetMethod("GetPartyFowData", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -68,10 +70,13 @@ namespace PartySight
                 "Turn Party Sight on or off.");
             _refreshSeconds = Config.Bind("General", "RefreshSeconds", 0.1f,
                 "How often to look for new zones and re-hide what the party has not seen.");
-            _revealMargin = Config.Bind("General", "RevealMargin", 1,
-                "Also show pieces within this many tiles of a cell the party has seen (0 = only pieces in seen cells). " +
-                "Line of sight is judged per 1-tile cell, so without a margin a chest half behind a low wall, or a door " +
-                "frame beside a narrow view, can stay hidden.");
+            // Line of sight is judged per 1-tile cell, so without a margin a chest half behind a low wall can stay
+            // hidden. Tiles get none by default: a floor or wall tile starts exactly on a cell line, so any margin
+            // reaches the seen cell on the near side of a wall and shows the row behind it.
+            _propMargin = Config.Bind("General", "PropRevealMargin", 0.5f,
+                "Also show props (furniture, clutter) within this many tiles of a cell the party has seen.");
+            _tileMargin = Config.Bind("General", "TileRevealMargin", 0f,
+                "The same for tiles (floors, walls). Anything above 0 shows a row of tiles behind every wall.");
             var perFrame = Config.Bind("Performance", "FogChecksPerFrame", 32,
                 "Zone fog checks sent to the GPU each frame (the game sends one). Higher reveals faster after a move.");
             FastFogQueue.PerFrame = Mathf.Max(1, perFrame.Value);
@@ -163,7 +168,7 @@ namespace PartySight
             }
 
             ShaderStateArray states = board.BoardPresentation.ShaderStateManager.GetShaderStateArray();
-            var visitor = new ChunkVisitor(new Hider(_fog, _hidden, Mathf.Max(0, _revealMargin.Value)));
+            var visitor = new ChunkVisitor(new Hider(_fog, _hidden, Mathf.Max(0f, _propMargin.Value), Mathf.Max(0f, _tileMargin.Value)));
             using (var handles = new NativeList<JobHandle>(8, Allocator.Temp))
             {
                 for (int i = 0; i < codes.Length; i++)
@@ -229,18 +234,19 @@ namespace PartySight
             private const ushort PlaceablesHidden = 3; // HideVolume.Mask: the placeable bits
             private readonly Dictionary<int3, ushort[]> _fog;
             private readonly Dictionary<int, HideVolume.Mask> _hidden;
-            private readonly int _margin;
+            private readonly float _propMargin, _tileMargin;
 
-            public Hider(Dictionary<int3, ushort[]> fog, Dictionary<int, HideVolume.Mask> hidden, int margin)
+            public Hider(Dictionary<int3, ushort[]> fog, Dictionary<int, HideVolume.Mask> hidden, float propMargin, float tileMargin)
             {
                 _fog = fog;
                 _hidden = hidden;
-                _margin = margin;
+                _propMargin = propMargin;
+                _tileMargin = tileMargin;
             }
 
             public void Visit(in PlaceableLayout layout, in Placeable placeable, ref ShaderState state)
             {
-                bool hide = AllFogged(placeable.SelectionBounds);
+                bool hide = AllFogged(placeable.SelectionBounds, layout.Kind == PlaceableKind.Prop ? _propMargin : _tileMargin);
                 int id = placeable.ShaderStateId;
                 if (hide)
                 {
@@ -257,14 +263,13 @@ namespace PartySight
 
             // every cell the piece occupies, and every cell within the reveal margin of it, is fogged (a cell in a
             // zone with no fog counts as seen)
-            private bool AllFogged(Bounds bounds)
+            private bool AllFogged(Bounds bounds, float margin)
             {
-                // shrink a touch so a piece sitting exactly on a cell line doesn't claim the next cell
-                int3 lo = (int3)math.floor((float3)bounds.min + 0.01f);
-                int3 hi = (int3)math.floor((float3)bounds.max - 0.01f);
+                // shrink a touch so a piece sitting exactly on a cell line doesn't claim the next cell, then grow by
+                // the margin
+                int3 lo = (int3)math.floor((float3)bounds.min + 0.01f - margin);
+                int3 hi = (int3)math.floor((float3)bounds.max - 0.01f + margin);
                 hi = math.max(hi, lo);
-                lo -= _margin;
-                hi += _margin;
                 for (int x = lo.x; x <= hi.x; x++)
                 for (int y = lo.y; y <= hi.y; y++)
                 for (int z = lo.z; z <= hi.z; z++)
