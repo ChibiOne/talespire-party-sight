@@ -35,7 +35,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.8.0";
+        public const string Version = "0.8.1";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -56,12 +56,16 @@ namespace PartySight
         private static readonly FieldInfo ZonesField = typeof(Board).GetField("_zones", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo GetFowData = typeof(Zone).GetMethod("GetPartyFowData", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly FieldInfo FowMaskField = typeof(PartyFowData).GetField("_mask", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly FieldInfo FowWriteJobField = typeof(PartyFowData).GetField("_lastWriteJob", BindingFlags.NonPublic | BindingFlags.Instance);
 
         // zones this plugin fogged on this board, so it can take the fog away again and touch nothing else
         private readonly HashSet<Zone> _fogged = new HashSet<Zone>();
         // zones whose party fog this plugin created, for the whole time this board is loaded: their fog is never
         // saved (NoSavedFog), even after the fog is lifted and only an empty mask is left behind
-        internal static readonly HashSet<Zone> Owned = new HashSet<Zone>();
+        internal static HashSet<Zone> Owned = new HashSet<Zone>();
+        // the last board's Owned zones, kept until the next board change: the game saves a board as it is left, which
+        // can be after this plugin has seen the board change
+        internal static HashSet<Zone> PreviousOwned = new HashSet<Zone>();
         // shader state id -> what this plugin hid there. Shader state ids are recycled when pieces are deleted, edited
         // or reloaded, so a record also keeps the piece's bounds: a record whose id now belongs to another piece is
         // dropped, never applied, and only the bits this plugin set are ever cleared.
@@ -100,7 +104,13 @@ namespace PartySight
                 _fogged.Clear();
                 _hidden.Clear();
                 _fog.Clear();
-                Owned.Clear();
+                // only a set with zones in it is handed on, so leaving to the menu (no board) and then loading another
+                // board doesn't drop the first board's set before its save
+                if (Owned.Count > 0)
+                {
+                    PreviousOwned = Owned;
+                    Owned = new HashSet<Zone>();
+                }
                 _board = board;
             }
             if (board == null || BoardSessionManager.IsLoading || ZonesField == null || GetFowData == null || FowMaskField == null)
@@ -182,6 +192,8 @@ namespace PartySight
                 _zoneAt[coord] = zone;
                 if (!zone.HasPartyFowData(PartyId)) continue;
                 var data = (PartyFowData)GetFowData.Invoke(zone, new object[] { PartyId });
+                // the game's reveal writes the mask from a job; let any write in flight finish before reading it
+                if (FowWriteJobField != null) ((JobHandle)FowWriteJobField.GetValue(data)).Complete();
                 var mask = (NativeArray<ushort>)FowMaskField.GetValue(data);
                 if (!mask.IsCreated) continue;
                 seen.Add(coord);
@@ -427,7 +439,8 @@ namespace PartySight
     {
         private static void Postfix(Zone __instance, ref Zone.CollatedZoneData __result)
         {
-            if (__result.FowData == null || !PartySightPlugin.Owned.Contains(__instance)) return;
+            if (__result.FowData == null
+                || !(PartySightPlugin.Owned.Contains(__instance) || PartySightPlugin.PreviousOwned.Contains(__instance))) return;
             foreach (var (_, data) in __result.FowData) data.Dispose(); // the clones the save would have written
             var r = __result;
             __result = new Zone.CollatedZoneData(r.FullPersist, r.Coord, r.LastLayoutId, r.Placeables, r.Layouts, r.ScriptState,
