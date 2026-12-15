@@ -7,7 +7,10 @@ TaleSpire already computes each party mini's view (the same depth view that hide
 of war from it. Party Sight lays the fog itself, on each player's machine only, over every loaded zone while that
 player is not in GM mode. Nothing is sent to other clients.
 
-Toggle: Ctrl+Alt+F (config: `BepInEx/config/org.chibi.partysight.cfg`).
+It is on exactly while the GM has vision limits on for that player (the GM's "enable vision limits" button);
+players have no switch. The reveal margins are fixed in code (props 0.5 tile, tiles 0). The config
+(`BepInEx/config/org.chibi.partysight.cfg`) holds only performance settings: `FogChecksPerFrame` (1-256) and
+`RefreshSeconds` (0.05-1).
 
 Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartySight.dll` to
 `BepInEx/plugins/PartySight/` in the r2modman profile. It builds against the game's own runtime libraries
@@ -15,6 +18,7 @@ Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartyS
 
 ## Status
 
+0.7: no player-side switches (toggle, Enabled, FollowVisionLimits gone); margins fixed in code.
 0.6: follows the GM's vision limits for this player (FollowVisionLimits, default on).
 0.5: margins split: PropRevealMargin 0.5 (props), TileRevealMargin 0 (any tile margin shows a row behind walls).
 0.4: RevealMargin (default 1): also show pieces within that many tiles of a seen cell.

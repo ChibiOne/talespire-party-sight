@@ -11,7 +11,8 @@
 //  3. every tile and prop whose cells are all still fogged is hidden the way a GM hide volume hides it -- for a
 //     player, not drawn at all, as if it were outside the mini's vision range.
 //
-// Leaving (GM mode, the toggle, another board) takes all of it back. Revealed ground stays revealed, as the game's
+// It is on exactly while the GM has vision limits on for this player; there is no player-side switch. Leaving (GM
+// mode, vision limits off, another board) takes all of it back. Revealed ground stays revealed, as the game's
 // fog does; hiding again what nobody can see now is the next step.
 
 using System.Collections.Generic;
@@ -34,7 +35,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.6.0";
+        public const string Version = "0.7.0";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -43,12 +44,14 @@ namespace PartySight
 
         internal static bool Active;
 
-        private ConfigEntry<bool> _enabled;
-        private ConfigEntry<KeyboardShortcut> _toggleKey;
         private ConfigEntry<float> _refreshSeconds;
-        private ConfigEntry<bool> _followVisionLimits;
-        private ConfigEntry<float> _propMargin;
-        private ConfigEntry<float> _tileMargin;
+
+        // Fixed, not settings: anything a player could change here would be a way to see more than the GM allows.
+        // Line of sight is judged per 1-tile cell, so a chest half behind a low wall could stay hidden; props get half
+        // a tile of grace. Tiles get none: a floor or wall tile starts exactly on a cell line, so any margin reaches
+        // the seen cell on the near side of a wall and shows the row behind it.
+        private const float PropMargin = 0.5f;
+        private const float TileMargin = 0f;
 
         private static readonly FieldInfo ZonesField = typeof(Board).GetField("_zones", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly MethodInfo GetFowData = typeof(Zone).GetMethod("GetPartyFowData", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -65,26 +68,12 @@ namespace PartySight
 
         private void Awake()
         {
-            _enabled = Config.Bind("General", "Enabled", true,
-                "Hide what the party cannot see while not in GM mode (this machine only).");
-            _followVisionLimits = Config.Bind("General", "FollowVisionLimits", true,
-                "Only while the GM has vision limits on for this player (the GM's \"enable vision limits\" button); " +
-                "off = whenever not in GM mode.");
-            _toggleKey = Config.Bind("Hotkeys", "Toggle", new KeyboardShortcut(KeyCode.F, KeyCode.LeftControl, KeyCode.LeftAlt),
-                "Turn Party Sight on or off.");
-            _refreshSeconds = Config.Bind("General", "RefreshSeconds", 0.1f,
-                "How often to look for new zones and re-hide what the party has not seen.");
-            // Line of sight is judged per 1-tile cell, so without a margin a chest half behind a low wall can stay
-            // hidden. Tiles get none by default: a floor or wall tile starts exactly on a cell line, so any margin
-            // reaches the seen cell on the near side of a wall and shows the row behind it.
-            _propMargin = Config.Bind("General", "PropRevealMargin", 0.5f,
-                "Also show props (furniture, clutter) within this many tiles of a cell the party has seen.");
-            _tileMargin = Config.Bind("General", "TileRevealMargin", 0f,
-                "The same for tiles (floors, walls). Anything above 0 shows a row of tiles behind every wall.");
+            _refreshSeconds = Config.Bind("Performance", "RefreshSeconds", 0.1f,
+                "How often to look for new zones and re-hide what the party has not seen (0.05 to 1).");
             var perFrame = Config.Bind("Performance", "FogChecksPerFrame", 32,
                 "Zone fog checks sent to the GPU each frame (the game sends one). Higher reveals faster after a move.");
-            FastFogQueue.PerFrame = Mathf.Max(1, perFrame.Value);
-            perFrame.SettingChanged += (_, __) => FastFogQueue.PerFrame = Mathf.Max(1, perFrame.Value);
+            FastFogQueue.PerFrame = Mathf.Clamp(perFrame.Value, 1, 256);
+            perFrame.SettingChanged += (_, __) => FastFogQueue.PerFrame = Mathf.Clamp(perFrame.Value, 1, 256);
             if (ZonesField == null || GetFowData == null || FowMaskField == null)
                 Logger.LogError("TaleSpire internals not found: this build is not one Party Sight knows");
             new Harmony(Guid).PatchAll(typeof(PartySightPlugin).Assembly);
@@ -93,12 +82,6 @@ namespace PartySight
 
         private void Update()
         {
-            if (_toggleKey.Value.IsDown())
-            {
-                _enabled.Value = !_enabled.Value;
-                Logger.LogInfo($"{Name} {(_enabled.Value ? "on" : "off")}");
-            }
-
             Board board = BoardSessionManager.Board;
             if (!ReferenceEquals(board, _board))
             {
@@ -113,7 +96,8 @@ namespace PartySight
                 return;
             }
 
-            bool want = _enabled.Value && !LocalClient.IsInGmMode && (!_followVisionLimits.Value || VisionLimited());
+            // on exactly when the GM has vision limits on for this player -- the GM's switch, not the player's
+            bool want = !LocalClient.IsInGmMode && VisionLimited();
             if (!want)
             {
                 if (Active || _fogged.Count > 0 || _hidden.Count > 0) Leave(board);
@@ -124,7 +108,7 @@ namespace PartySight
             Active = true;
 
             if (Time.unscaledTime < _nextScan) return;
-            _nextScan = Time.unscaledTime + _refreshSeconds.Value;
+            _nextScan = Time.unscaledTime + Mathf.Clamp(_refreshSeconds.Value, 0.05f, 1f);
             var zones = (Zones)ZonesField.GetValue(board);
             if (FogNewZones(zones) > 0) RequestPartyViews();
             HidePass(board, zones);
@@ -179,7 +163,7 @@ namespace PartySight
             }
 
             ShaderStateArray states = board.BoardPresentation.ShaderStateManager.GetShaderStateArray();
-            var visitor = new ChunkVisitor(new Hider(_fog, _hidden, Mathf.Max(0f, _propMargin.Value), Mathf.Max(0f, _tileMargin.Value)));
+            var visitor = new ChunkVisitor(new Hider(_fog, _hidden, PropMargin, TileMargin));
             using (var handles = new NativeList<JobHandle>(8, Allocator.Temp))
             {
                 for (int i = 0; i < codes.Length; i++)
