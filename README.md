@@ -15,6 +15,7 @@ Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartyS
 
 ## Status
 
+0.4: RevealMargin (default 1): also show pieces within that many tiles of a seen cell.
 0.3: fog checks batched (FogChecksPerFrame, default 32; the game does one a frame), refresh 0.1 s.
 0.2: TaleSpire's own fog mesh is placeholder art (flat teal boxes, material `DummyMaterial`), so Party Sight stops
 it being built and instead hides every tile and prop whose cells are all still fogged, with the hide-volume
