@@ -18,6 +18,8 @@ Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartyS
 
 ## Status
 
+0.8.1: a board's own fog is kept out of its save even when the game saves it after the board change (the last
+board's zones stay known until the next change); fog masks are read only after the game's write job finishes.
 0.8: the plugin's fog is never saved (Harmony postfix on Zone.CollectDataForSector drops party fog from zones
 Party Sight created); leaving lifts only fog it created, never the GM's; hidden pieces are restored only if the
 shader-state id still belongs to the same piece, clearing only the bits Party Sight set; the hide pass visits only
@@ -34,3 +36,12 @@ revealed, as the game's fog does. Next: hide again what no party mini can curren
 
 Fog of war is saved with the board's zones; since 0.8 fog that exists only because Party Sight made it is dropped
 from what gets saved.
+
+## Packaging
+
+`package/` holds the Thunderstore-style `manifest.json` and `icon.png`. A release zip is those two, `README.md`,
+`LICENSE` and `PartySight.dll`, named `Chibi-PartySight-<version>.zip` (a player pack build makes it).
+
+## License
+
+MIT, see `LICENSE`.
