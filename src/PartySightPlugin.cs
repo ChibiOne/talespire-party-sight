@@ -35,7 +35,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.7.0";
+        public const string Version = "0.8.0";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -59,12 +59,23 @@ namespace PartySight
 
         // zones this plugin fogged on this board, so it can take the fog away again and touch nothing else
         private readonly HashSet<Zone> _fogged = new HashSet<Zone>();
-        // shader state id -> the hide mask it had before this plugin hid it
-        private readonly Dictionary<int, HideVolume.Mask> _hidden = new Dictionary<int, HideVolume.Mask>();
-        // zone coord -> a copy of its fog, for the hiding pass
+        // zones whose party fog this plugin created, for the whole time this board is loaded: their fog is never
+        // saved (NoSavedFog), even after the fog is lifted and only an empty mask is left behind
+        internal static readonly HashSet<Zone> Owned = new HashSet<Zone>();
+        // shader state id -> what this plugin hid there. Shader state ids are recycled when pieces are deleted, edited
+        // or reloaded, so a record also keeps the piece's bounds: a record whose id now belongs to another piece is
+        // dropped, never applied, and only the bits this plugin set are ever cleared.
+        private readonly Dictionary<int, HiddenPiece> _hidden = new Dictionary<int, HiddenPiece>();
+        // zone coord -> a copy of its fog, for the hiding pass; and zone coord -> zone
         private readonly Dictionary<int3, ushort[]> _fog = new Dictionary<int3, ushort[]>();
+        private readonly Dictionary<int3, Zone> _zoneAt = new Dictionary<int3, Zone>();
+        private readonly HashSet<int3> _dirty = new HashSet<int3>();
         private Board _board;
-        private float _nextScan;
+        private float _nextScan, _nextFullPass;
+
+        // A full pass over every piece now and then picks up pieces placed or reloaded since; between those only the
+        // zones whose fog changed (and their neighbours, which pieces and the reveal margin can reach into) are visited.
+        private const float FullPassSeconds = 2f;
 
         private void Awake()
         {
@@ -88,6 +99,8 @@ namespace PartySight
                 // a new board has new zones and shader states; the old board's fog and hiding went with it
                 _fogged.Clear();
                 _hidden.Clear();
+                _fog.Clear();
+                Owned.Clear();
                 _board = board;
             }
             if (board == null || BoardSessionManager.IsLoading || ZonesField == null || GetFowData == null || FowMaskField == null)
@@ -129,7 +142,11 @@ namespace PartySight
             {
                 if (!zones.TryGetValue(codes[i], out Zone zone) || _fogged.Contains(zone)) continue;
                 // a zone the GM has already fogged keeps the GM's fog and what has been revealed of it
-                if (!zone.HasPartyFowData(PartyId)) zone.ApplyFogRowsUsingOr(FullRow, 0, ZoneSide, 0, ZoneSide);
+                if (!zone.HasPartyFowData(PartyId))
+                {
+                    Owned.Add(zone);
+                    zone.ApplyFogRowsUsingOr(FullRow, 0, ZoneSide, 0, ZoneSide);
+                }
                 _fogged.Add(zone);
                 added++;
             }
@@ -148,27 +165,70 @@ namespace PartySight
             }
         }
 
-        // copy every fogged zone's mask, then visit every tile and prop and hide the ones in no seen cell
+        // refresh the copy of every fogged zone's mask, then visit the tiles and props of the zones whose fog changed
+        // (or all of them, every FullPassSeconds) and hide the ones in no seen cell
         private void HidePass(Board board, Zones zones)
         {
-            _fog.Clear();
+            bool full = Time.unscaledTime >= _nextFullPass;
+            if (full) _nextFullPass = Time.unscaledTime + FullPassSeconds;
+            _dirty.Clear();
+            _zoneAt.Clear();
+            var seen = new HashSet<int3>();
             var codes = zones.ZoneCodes;
             for (int i = 0; i < codes.Length; i++)
             {
-                if (!zones.TryGetValue(codes[i], out Zone zone) || !zone.HasPartyFowData(PartyId)) continue;
+                if (!zones.TryGetValue(codes[i], out Zone zone)) continue;
+                int3 coord = ZoneCoord(zone);
+                _zoneAt[coord] = zone;
+                if (!zone.HasPartyFowData(PartyId)) continue;
                 var data = (PartyFowData)GetFowData.Invoke(zone, new object[] { PartyId });
                 var mask = (NativeArray<ushort>)FowMaskField.GetValue(data);
                 if (!mask.IsCreated) continue;
-                _fog[ZoneCoord(zone)] = mask.ToArray();
+                seen.Add(coord);
+                if (!_fog.TryGetValue(coord, out var copy))
+                {
+                    _fog[coord] = mask.ToArray();
+                    _dirty.Add(coord);
+                    continue;
+                }
+                for (int k = 0; k < copy.Length; k++)
+                {
+                    if (copy[k] == mask[k]) continue;
+                    mask.CopyTo(copy);
+                    _dirty.Add(coord);
+                    break;
+                }
+            }
+            // zones gone (unloaded) take their fog copy with them
+            if (_fog.Count != seen.Count)
+            {
+                var gone = new List<int3>();
+                foreach (var c in _fog.Keys) if (!seen.Contains(c)) gone.Add(c);
+                foreach (var c in gone) { _fog.Remove(c); _dirty.Add(c); }
             }
 
+            var visit = new HashSet<int3>();
+            if (full) foreach (var c in _zoneAt.Keys) visit.Add(c);
+            else
+                foreach (var c in _dirty)
+                    for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = -1; dy <= 1; dy++)
+                    for (int dz = -1; dz <= 1; dz++)
+                        visit.Add(c + new int3(dx, dy, dz));
+            if (visit.Count == 0) return;
+
             ShaderStateArray states = board.BoardPresentation.ShaderStateManager.GetShaderStateArray();
-            var visitor = new ChunkVisitor(new Hider(_fog, _hidden, PropMargin, TileMargin));
+            var visitor = new ChunkVisitor(new Hider(_fog, _hidden, PropMargin, TileMargin, restore: false));
+            VisitZones(visit, visitor, states);
+        }
+
+        private void VisitZones(IEnumerable<int3> coords, ChunkVisitor visitor, ShaderStateArray states)
+        {
             using (var handles = new NativeList<JobHandle>(8, Allocator.Temp))
             {
-                for (int i = 0; i < codes.Length; i++)
+                foreach (var c in coords)
                 {
-                    if (zones.TryGetValue(codes[i], out Zone zone) && zone.IsPresenting)
+                    if (_zoneAt.TryGetValue(c, out Zone zone) && zone.IsPresenting)
                         zone.VisitAllPresentedAssetsInBounds(in visitor, states, handles);
                 }
                 JobHandle.CompleteAll(handles.AsArray());
@@ -194,20 +254,34 @@ namespace PartySight
                 if (filter.gameObject.name.StartsWith("FoW(") && filter.gameObject.scene.IsValid()) filter.gameObject.SetActive(true);
         }
 
-        // take back only what this plugin did: its hiding, then its fog
+        // take back only what this plugin did: the hide bits it set (on pieces that are still the pieces it hid), then
+        // the fog it laid (never fog the GM painted)
         private void Leave(Board board)
         {
             Active = false;
             if (_hidden.Count > 0)
             {
+                var zones = (Zones)ZonesField.GetValue(board);
+                _zoneAt.Clear();
+                var codes = zones.ZoneCodes;
+                for (int i = 0; i < codes.Length; i++)
+                    if (zones.TryGetValue(codes[i], out Zone zone)) _zoneAt[ZoneCoord(zone)] = zone;
+                int before = _hidden.Count;
                 ShaderStateArray states = board.BoardPresentation.ShaderStateManager.GetShaderStateArray();
-                foreach (var kv in _hidden) states.ElementRef(kv.Key).HideVolumeMask = kv.Value;
-                Logger.LogInfo($"showed {_hidden.Count} hidden piece(s)");
+                VisitZones(new List<int3>(_zoneAt.Keys), new ChunkVisitor(new Hider(_fog, _hidden, PropMargin, TileMargin, restore: true)), states);
+                Logger.LogInfo($"showed {before - _hidden.Count} hidden piece(s)" + (_hidden.Count > 0 ? $" ({_hidden.Count} had changed and were left alone)" : ""));
                 _hidden.Clear();
             }
-            foreach (Zone zone in _fogged) zone.ApplyFogRowsUsingAnd(0, 0, ZoneSide, 0, ZoneSide);
-            if (_fogged.Count > 0) Logger.LogInfo($"lifted fog from {_fogged.Count} zone(s)");
+            int lifted = 0;
+            foreach (Zone zone in _fogged)
+            {
+                if (!Owned.Contains(zone)) continue;
+                zone.ApplyFogRowsUsingAnd(0, 0, ZoneSide, 0, ZoneSide);
+                lifted++;
+            }
+            if (lifted > 0) Logger.LogInfo($"lifted fog from {lifted} zone(s)");
             _fogged.Clear();
+            _fog.Clear();
             ShowFogMeshes();
         }
 
@@ -224,34 +298,50 @@ namespace PartySight
             }
         }
 
+        private sealed class HiddenPiece
+        {
+            public Bounds Bounds;
+            public ushort Added; // the hide bits this plugin set, and the only ones it will clear
+        }
+
         private struct Hider : IPlaceableVisitor
         {
             private const ushort PlaceablesHidden = 3; // HideVolume.Mask: the placeable bits
             private readonly Dictionary<int3, ushort[]> _fog;
-            private readonly Dictionary<int, HideVolume.Mask> _hidden;
+            private readonly Dictionary<int, HiddenPiece> _hidden;
             private readonly float _propMargin, _tileMargin;
+            private readonly bool _restore;
 
-            public Hider(Dictionary<int3, ushort[]> fog, Dictionary<int, HideVolume.Mask> hidden, float propMargin, float tileMargin)
+            public Hider(Dictionary<int3, ushort[]> fog, Dictionary<int, HiddenPiece> hidden, float propMargin, float tileMargin, bool restore)
             {
                 _fog = fog;
                 _hidden = hidden;
                 _propMargin = propMargin;
                 _tileMargin = tileMargin;
+                _restore = restore;
             }
 
             public void Visit(in PlaceableLayout layout, in Placeable placeable, ref ShaderState state)
             {
-                bool hide = AllFogged(placeable.SelectionBounds, layout.Kind == PlaceableKind.Prop ? _propMargin : _tileMargin);
                 int id = placeable.ShaderStateId;
+                if (_hidden.TryGetValue(id, out var record) && record.Bounds != placeable.SelectionBounds)
+                {
+                    _hidden.Remove(id); // the id went to another piece; its mask is the game's
+                    record = null;
+                }
+                bool hide = !_restore && AllFogged(placeable.SelectionBounds, layout.Kind == PlaceableKind.Prop ? _propMargin : _tileMargin);
+                ushort mask = state.HideVolumeMask.Data;
                 if (hide)
                 {
-                    if (!_hidden.ContainsKey(id)) _hidden[id] = state.HideVolumeMask;
-                    var want = new HideVolume.Mask(state.HideVolumeMask.Data | PlaceablesHidden);
-                    if (state.HideVolumeMask != want) state.HideVolumeMask = want;
+                    ushort added = (ushort)(PlaceablesHidden & ~mask);
+                    if (added == 0) return; // hidden already, by a GM hide volume or by this plugin
+                    state.HideVolumeMask = new HideVolume.Mask(mask | PlaceablesHidden);
+                    if (record == null) _hidden[id] = new HiddenPiece { Bounds = placeable.SelectionBounds, Added = added };
+                    else record.Added |= added;
                 }
-                else if (_hidden.TryGetValue(id, out var original))
+                else if (record != null)
                 {
-                    state.HideVolumeMask = original;
+                    state.HideVolumeMask = new HideVolume.Mask(mask & ~record.Added);
                     _hidden.Remove(id);
                 }
             }
@@ -325,6 +415,23 @@ namespace PartySight
                 if ((bool)UpdateMethod.Invoke(InFlight[i], null)) InFlight.RemoveAt(i);
             }
             return false;
+        }
+    }
+
+    // Party fog is saved with a zone's data, and the game's own reveal marks a zone's fog as changed, so a machine that
+    // saves the board (the GM's, after switching back from Player) could write this plugin's local fog into it for
+    // everyone. When a zone is collected for saving, fog that only exists because Party Sight made it is dropped
+    // from the copy being saved; the zone's live fog is untouched, and zones that already had fog save as normal.
+    [HarmonyPatch(typeof(Zone), nameof(Zone.CollectDataForSector))]
+    internal static class NoSavedFog
+    {
+        private static void Postfix(Zone __instance, ref Zone.CollatedZoneData __result)
+        {
+            if (__result.FowData == null || !PartySightPlugin.Owned.Contains(__instance)) return;
+            foreach (var (_, data) in __result.FowData) data.Dispose(); // the clones the save would have written
+            var r = __result;
+            __result = new Zone.CollatedZoneData(r.FullPersist, r.Coord, r.LastLayoutId, r.Placeables, r.Layouts, r.ScriptState,
+                r.ScriptIdHeads, r.ScriptHashes, r.HideVolumes, r.GmBlocks, null, r.GlobalHistoryId, r.JobHandle);
         }
     }
 

@@ -18,6 +18,10 @@ Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartyS
 
 ## Status
 
+0.8: the plugin's fog is never saved (Harmony postfix on Zone.CollectDataForSector drops party fog from zones
+Party Sight created); leaving lifts only fog it created, never the GM's; hidden pieces are restored only if the
+shader-state id still belongs to the same piece, clearing only the bits Party Sight set; the hide pass visits only
+zones whose fog changed (plus neighbours), with a full pass every 2 s.
 0.7: no player-side switches (toggle, Enabled, FollowVisionLimits gone); margins fixed in code.
 0.6: follows the GM's vision limits for this player (FollowVisionLimits, default on).
 0.5: margins split: PropRevealMargin 0.5 (props), TileRevealMargin 0 (any tile margin shows a row behind walls).
@@ -28,5 +32,5 @@ it being built and instead hides every tile and prop whose cells are all still f
 "placeables hidden" bit -- for a player, not drawn, as if outside the mini's vision range. Revealed ground stays
 revealed, as the game's fog does. Next: hide again what no party mini can currently see.
 
-**Test on a scratch board.** Fog of war is saved with the board's zones, and the game's own reveals mark a zone's
-fog as changed. On a machine that saves the board (the GM's), fog laid by the plugin could be saved into it.
+Fog of war is saved with the board's zones; since 0.8 fog that exists only because Party Sight made it is dropped
+from what gets saved.
