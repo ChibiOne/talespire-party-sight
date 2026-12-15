@@ -15,8 +15,10 @@ Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartyS
 
 ## Status
 
-0.1 is the experiment: fill and let the game reveal; revealed ground stays revealed. Next: re-fog what no party
-mini can currently see.
+0.2: TaleSpire's own fog mesh is placeholder art (flat teal boxes, material `DummyMaterial`), so Party Sight stops
+it being built and instead hides every tile and prop whose cells are all still fogged, with the hide-volume
+"placeables hidden" bit -- for a player, not drawn, as if outside the mini's vision range. Revealed ground stays
+revealed, as the game's fog does. Next: hide again what no party mini can currently see.
 
 **Test on a scratch board.** Fog of war is saved with the board's zones, and the game's own reveals mark a zone's
 fog as changed. On a machine that saves the board (the GM's), fog laid by the plugin could be saved into it.
