@@ -33,7 +33,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -65,8 +65,12 @@ namespace PartySight
                 "Hide what the party cannot see while not in GM mode (this machine only).");
             _toggleKey = Config.Bind("Hotkeys", "Toggle", new KeyboardShortcut(KeyCode.F, KeyCode.LeftControl, KeyCode.LeftAlt),
                 "Turn Party Sight on or off.");
-            _refreshSeconds = Config.Bind("General", "RefreshSeconds", 0.25f,
+            _refreshSeconds = Config.Bind("General", "RefreshSeconds", 0.1f,
                 "How often to look for new zones and re-hide what the party has not seen.");
+            var perFrame = Config.Bind("Performance", "FogChecksPerFrame", 32,
+                "Zone fog checks sent to the GPU each frame (the game sends one). Higher reveals faster after a move.");
+            FastFogQueue.PerFrame = Mathf.Max(1, perFrame.Value);
+            perFrame.SettingChanged += (_, __) => FastFogQueue.PerFrame = Mathf.Max(1, perFrame.Value);
             if (ZonesField == null || GetFowData == null || FowMaskField == null)
                 Logger.LogError("TaleSpire internals not found: this build is not one Party Sight knows");
             new Harmony(Guid).PatchAll(typeof(PartySightPlugin).Assembly);
@@ -264,6 +268,53 @@ namespace PartySight
             }
 
             private static int FloorDiv(int v) => v >= 0 ? v / ZoneSide : (v - ZoneSide + 1) / ZoneSide;
+        }
+    }
+
+    // The game clears fog by checking one zone per frame against a mini's view, each waiting a frame or two for the
+    // GPU to read back; with every zone fogged, one move queues up to 125 zones and takes seconds. The checks don't
+    // depend on each other and the GPU runs them in order -- a check writes the whole shared result buffer and its
+    // readback is queued right behind it -- so while Party Sight is on, many go out each frame.
+    [HarmonyPatch(typeof(FogMaskManager), "Update")]
+    internal static class FastFogQueue
+    {
+        internal static int PerFrame = 32;
+
+        private static readonly System.Type TaskType = typeof(FogMaskManager).GetNestedType("ComputeFogUpdateMaskTask", BindingFlags.NonPublic);
+        private static readonly FieldInfo QueueField = typeof(FogMaskManager).GetField("_taskQueue", BindingFlags.NonPublic | BindingFlags.Static);
+        private static readonly FieldInfo CurrentField = typeof(FogMaskManager).GetField("_currentTask", BindingFlags.NonPublic | BindingFlags.Static);
+        private static readonly MethodInfo DispatchMethod = TaskType?.GetMethod("Dispatch");
+        private static readonly MethodInfo UpdateMethod = TaskType?.GetMethod("UpdateProcess");
+        private static readonly MethodInfo DequeueMethod = QueueField?.FieldType.GetMethod("Dequeue");
+        private static readonly PropertyInfo CountProperty = QueueField?.FieldType.GetProperty("Count");
+
+        private static readonly List<object> InFlight = new List<object>();
+
+        private static bool Usable => QueueField != null && CurrentField != null && DispatchMethod != null && UpdateMethod != null
+                                      && DequeueMethod != null && CountProperty != null;
+
+        private static bool Prefix()
+        {
+            // the game's own one-at-a-time loop, unless Party Sight is on or still finishing checks it started
+            if (!Usable || (!PartySightPlugin.Active && InFlight.Count == 0)) return true;
+
+            object current = CurrentField.GetValue(null);
+            if (current != null)
+            {
+                InFlight.Add(current); // a check the game already sent: finish it here
+                CurrentField.SetValue(null, null);
+            }
+            object queue = QueueField.GetValue(null);
+            while (PartySightPlugin.Active && InFlight.Count < PerFrame && (int)CountProperty.GetValue(queue) > 0)
+            {
+                object task = DequeueMethod.Invoke(queue, null);
+                if ((bool)DispatchMethod.Invoke(task, null)) InFlight.Add(task);
+            }
+            for (int i = InFlight.Count - 1; i >= 0; i--)
+            {
+                if ((bool)UpdateMethod.Invoke(InFlight[i], null)) InFlight.RemoveAt(i);
+            }
+            return false;
         }
     }
 
