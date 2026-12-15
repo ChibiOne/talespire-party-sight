@@ -34,7 +34,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.5.0";
+        public const string Version = "0.6.0";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -46,6 +46,7 @@ namespace PartySight
         private ConfigEntry<bool> _enabled;
         private ConfigEntry<KeyboardShortcut> _toggleKey;
         private ConfigEntry<float> _refreshSeconds;
+        private ConfigEntry<bool> _followVisionLimits;
         private ConfigEntry<float> _propMargin;
         private ConfigEntry<float> _tileMargin;
 
@@ -66,6 +67,9 @@ namespace PartySight
         {
             _enabled = Config.Bind("General", "Enabled", true,
                 "Hide what the party cannot see while not in GM mode (this machine only).");
+            _followVisionLimits = Config.Bind("General", "FollowVisionLimits", true,
+                "Only while the GM has vision limits on for this player (the GM's \"enable vision limits\" button); " +
+                "off = whenever not in GM mode.");
             _toggleKey = Config.Bind("Hotkeys", "Toggle", new KeyboardShortcut(KeyCode.F, KeyCode.LeftControl, KeyCode.LeftAlt),
                 "Turn Party Sight on or off.");
             _refreshSeconds = Config.Bind("General", "RefreshSeconds", 0.1f,
@@ -109,7 +113,7 @@ namespace PartySight
                 return;
             }
 
-            bool want = _enabled.Value && !LocalClient.IsInGmMode;
+            bool want = _enabled.Value && !LocalClient.IsInGmMode && (!_followVisionLimits.Value || VisionLimited());
             if (!want)
             {
                 if (Active || _fogged.Count > 0 || _hidden.Count > 0) Leave(board);
@@ -124,6 +128,13 @@ namespace PartySight
             var zones = (Zones)ZonesField.GetValue(board);
             if (FogNewZones(zones) > 0) RequestPartyViews();
             HidePass(board, zones);
+        }
+
+        // the GM's vision limits for this player: a synced per-player setting the game already keeps
+        private static bool VisionLimited()
+        {
+            return SimpleSingletonBehaviour<VisionLimitManager>.TryGetInstance(out var limits)
+                   && limits.GetPlayerVisionLimitState(LocalPlayer.Id);
         }
 
         private int FogNewZones(Zones zones)
