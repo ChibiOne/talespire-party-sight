@@ -35,7 +35,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.8.1";
+        public const string Version = "0.8.2";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -104,6 +104,9 @@ namespace PartySight
                 _fogged.Clear();
                 _hidden.Clear();
                 _fog.Clear();
+                // fog checks this plugin sped up still point at the old board's zones: the game only clears its own
+                // queue when leaving to the menu, so a board-to-board switch would let them write into freed zones
+                FastFogQueue.CancelInFlight();
                 // only a set with zones in it is handed on, so leaving to the menu (no board) and then loading another
                 // board doesn't drop the first board's set before its save
                 if (Owned.Count > 0)
@@ -113,7 +116,7 @@ namespace PartySight
                 }
                 _board = board;
             }
-            if (board == null || BoardSessionManager.IsLoading || ZonesField == null || GetFowData == null || FowMaskField == null)
+            if (_broken || board == null || BoardSessionManager.IsLoading || ZonesField == null || GetFowData == null || FowMaskField == null)
             {
                 Active = false;
                 return;
@@ -133,8 +136,19 @@ namespace PartySight
             if (Time.unscaledTime < _nextScan) return;
             _nextScan = Time.unscaledTime + Mathf.Clamp(_refreshSeconds.Value, 0.05f, 1f);
             var zones = (Zones)ZonesField.GetValue(board);
-            if (FogNewZones(zones) > 0) RequestPartyViews();
-            HidePass(board, zones);
+            try
+            {
+                if (FogNewZones(zones) > 0) RequestPartyViews();
+                HidePass(board, zones);
+            }
+            catch (System.Exception e)
+            {
+                // a TaleSpire update that changed what this reads: say so once, put everything back, and stay off
+                Logger.LogError($"Party Sight stopped: {e}");
+                Leave(board);
+                Active = false;
+                _broken = true;
+            }
         }
 
         // the GM's vision limits for this player: a synced per-player setting the game already keeps
@@ -177,13 +191,18 @@ namespace PartySight
 
         // refresh the copy of every fogged zone's mask, then visit the tiles and props of the zones whose fog changed
         // (or all of them, every FullPassSeconds) and hide the ones in no seen cell
+        private bool _broken;
+        // kept between passes (cleared, not re-made) so the 10-a-second pass makes no garbage of its own
+        private readonly HashSet<int3> _seen = new HashSet<int3>(), _visit = new HashSet<int3>();
+
         private void HidePass(Board board, Zones zones)
         {
             bool full = Time.unscaledTime >= _nextFullPass;
             if (full) _nextFullPass = Time.unscaledTime + FullPassSeconds;
             _dirty.Clear();
             _zoneAt.Clear();
-            var seen = new HashSet<int3>();
+            var seen = _seen;
+            seen.Clear();
             var codes = zones.ZoneCodes;
             for (int i = 0; i < codes.Length; i++)
             {
@@ -219,7 +238,8 @@ namespace PartySight
                 foreach (var c in gone) { _fog.Remove(c); _dirty.Add(c); }
             }
 
-            var visit = new HashSet<int3>();
+            var visit = _visit;
+            visit.Clear();
             if (full) foreach (var c in _zoneAt.Keys) visit.Add(c);
             else
                 foreach (var c in _dirty)
@@ -401,6 +421,17 @@ namespace PartySight
         private static readonly PropertyInfo CountProperty = QueueField?.FieldType.GetProperty("Count");
 
         private static readonly List<object> InFlight = new List<object>();
+        private static readonly MethodInfo CancelMethod = TaskType?.GetMethod("Cancel");
+
+        /// <summary>Drops the checks in flight (board change): each releases its view and forgets its zone.</summary>
+        internal static void CancelInFlight()
+        {
+            foreach (var task in InFlight)
+            {
+                try { CancelMethod?.Invoke(task, null); } catch (System.Exception) { /* already finished */ }
+            }
+            InFlight.Clear();
+        }
 
         private static bool Usable => QueueField != null && CurrentField != null && DispatchMethod != null && UpdateMethod != null
                                       && DequeueMethod != null && CountProperty != null;
