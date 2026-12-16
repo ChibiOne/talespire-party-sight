@@ -1,6 +1,6 @@
 {
     "name": "PartySight",
-    "version_number": "0.8.1",
+    "version_number": "0.8.2",
     "website_url": "",
     "description": "Players see only what their party can see: rooms behind walls stay hidden until a party mini has line of sight. On while the GM has vision limits on.",
     "dependencies": [
