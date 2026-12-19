@@ -1,46 +1,62 @@
 # Party Sight
 
-A BepInEx plugin for TaleSpire: players see only what their party can see. Rooms behind walls are fogged until a
-party mini has line of sight into them -- no fog painting, no hide volumes.
+A BepInEx plugin for TaleSpire: players see only what their party can see. Rooms behind walls stay hidden until a
+party mini has line of sight into them. No fog painting and no hide volumes: the board is revealed as the party
+explores it.
 
-TaleSpire already computes each party mini's view (the same depth view that hides minis behind walls) and clears fog
-of war from it. Party Sight lays the fog itself, on each player's machine only, over every loaded zone while that
-player is not in GM mode. Nothing is sent to other clients.
+## Features
 
-It is on exactly while the GM has vision limits on for that player (the GM's "enable vision limits" button);
-players have no switch. The reveal margins are fixed in code (props 0.5 tile, tiles 0). The config
-(`BepInEx/config/org.chibi.partysight.cfg`) holds only performance settings: `FogChecksPerFrame` (1-256) and
-`RefreshSeconds` (0.05-1).
+- **Line-of-sight fog for players.** Tiles and props a party mini cannot see stay hidden; a room appears as soon as a
+  mini can see into it. Revealed ground stays revealed, as TaleSpire's own fog of war does.
+- **The GM is in charge.** It is on for a player exactly while the GM has vision limits on for that player
+  (TaleSpire's own per-player vision setting). Players have no switch of their own, and the GM, in GM mode, always
+  sees the whole board.
+- **Nothing is shared or saved.** Each player's fog is laid on that player's machine only; nothing is sent to other
+  players, and the fog is never written into the board's save. The GM's own fog of war is left untouched.
+- **Built on the game's own vision.** TaleSpire already works out what each party mini can see (the same view that
+  hides minis behind walls); Party Sight uses it rather than guessing.
 
-Build: `cd src && dotnet build -c Release`, then copy `bin/Release/net472/PartySight.dll` to
-`BepInEx/plugins/PartySight/` in the r2modman profile. It builds against the game's own runtime libraries
-(`TaleSpire_Data/Managed`), paths in `src/PartySight.csproj`.
+## Install
 
-## Status
+With r2modman (or another Thunderstore mod manager): install **PartySight**. BepInExPack for TaleSpire is installed
+with it. Start TaleSpire with **Start modded**.
 
-0.8.1: a board's own fog is kept out of its save even when the game saves it after the board change (the last
-board's zones stay known until the next change); fog masks are read only after the game's write job finishes.
-0.8: the plugin's fog is never saved (Harmony postfix on Zone.CollectDataForSector drops party fog from zones
-Party Sight created); leaving lifts only fog it created, never the GM's; hidden pieces are restored only if the
-shader-state id still belongs to the same piece, clearing only the bits Party Sight set; the hide pass visits only
-zones whose fog changed (plus neighbours), with a full pass every 2 s.
-0.7: no player-side switches (toggle, Enabled, FollowVisionLimits gone); margins fixed in code.
-0.6: follows the GM's vision limits for this player (FollowVisionLimits, default on).
-0.5: margins split: PropRevealMargin 0.5 (props), TileRevealMargin 0 (any tile margin shows a row behind walls).
-0.4: RevealMargin (default 1): also show pieces within that many tiles of a seen cell.
-0.3: fog checks batched (FogChecksPerFrame, default 32; the game does one a frame), refresh 0.1 s.
-0.2: TaleSpire's own fog mesh is placeholder art (flat teal boxes, material `DummyMaterial`), so Party Sight stops
-it being built and instead hides every tile and prop whose cells are all still fogged, with the hide-volume
-"placeables hidden" bit -- for a player, not drawn, as if outside the mini's vision range. Revealed ground stays
-revealed, as the game's fog does. Next: hide again what no party mini can currently see.
+By hand: install BepInExPack for TaleSpire, then put `PartySight.dll` in `BepInEx/plugins/PartySight/`.
 
-Fog of war is saved with the board's zones; since 0.8 fog that exists only because Party Sight made it is dropped
-from what gets saved.
+Every player who should see line-of-sight fog needs the plugin; a player without it sees the board as usual. The GM
+does not need it.
 
-## Packaging
+## Use
 
-`package/` holds the Thunderstore-style `manifest.json` and `icon.png`. A release zip is those two, `README.md`,
-`LICENSE` and `PartySight.dll`, named `Chibi-PartySight-<version>.zip` (a player pack build makes it).
+1. The GM turns on vision limits for the players who should explore under fog.
+2. Players move their party minis; what the minis can see is revealed.
+3. To show a player everything again, the GM turns vision limits off for them. Changing boards, or a player entering
+   GM mode, also lifts the fog Party Sight laid.
+
+## Settings
+
+`BepInEx/config/org.chibi.partysight.cfg` holds two performance settings; the defaults suit most boards.
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| `FogChecksPerFrame` | 32 | 1-256 | Fog checks sent to the GPU each frame (the game sends one). Higher reveals faster after a mini moves. |
+| `RefreshSeconds` | 0.1 | 0.05-1 | How often to look for newly loaded parts of the board and re-hide what the party has not seen. |
+
+## Known limits
+
+- Ground once revealed stays revealed; moving a mini away does not hide it again.
+- Reveal margins are fixed: props within half a tile of a seen cell are shown, tiles only when their own cells are seen.
+
+## Building from source
+
+```
+cd src
+dotnet build -c Release
+```
+
+The DLL is `src/bin/Release/net472/PartySight.dll`. It builds against TaleSpire's own libraries and BepInEx from an
+r2modman profile, found at Steam's and r2modman's default places. If yours are elsewhere, copy
+`src/local.props.example` to `src/local.props` and set the two paths, or pass `-p:TaleSpire=... -p:Profile=...`.
 
 ## License
 
