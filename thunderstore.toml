@@ -1,0 +1,15 @@
+# Thunderstore upload settings for tcli (the package itself is built by package.py).
+#   tcli publish --file dist/Gamemastery-PartySight-<version>.zip --package-version <version> --token <token>
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "Gamemastery"
+name = "PartySight"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = ["talespire"]
+
+[publish.categories]
+talespire = ["client-side", "tweaks"]
