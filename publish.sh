@@ -6,4 +6,4 @@ cd "$(dirname "$0")"
 version=$(python3 -c 'import json; print(json.load(open("package/manifest.json"))["version_number"])')
 zip="dist/Gamemastery-PartySight-$version.zip"
 [ -f "$zip" ] || { echo "no $zip: run python3 package.py first"; exit 1; }
-TCLI_AUTH_TOKEN=$(cat "$HOME/.config/thunderstore/token") exec "${TCLI:-tcli}" publish --file "$zip" --package-version "$version"
+TCLI_AUTH_TOKEN=$(cat "$HOME/.config/thunderstore/token") exec "${TCLI:-tcli}" publish --file "$zip"
