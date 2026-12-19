@@ -1,7 +1,7 @@
 {
     "name": "PartySight",
     "version_number": "0.8.2",
-    "website_url": "",
+    "website_url": "https://github.com/ChibiOne/talespire-party-sight",
     "description": "Players see only what their party can see: rooms behind walls stay hidden until a party mini has line of sight. On while the GM has vision limits on.",
     "dependencies": [
         "bbepisTaleSpire-BepInExPack-5.4.22"
