@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.3
+
+- Fails safely if a TaleSpire update changes something it uses: it stops once, puts the fog and hidden pieces back
+  as far as it can, and says why in the BepInEx log, instead of failing every frame.
+- Its hook in the game's board save can no longer stop a save: if it can't keep Party Sight's fog out of a save, that
+  save goes ahead as the game made it and Party Sight turns itself off (lifting its fog, so later saves are clean).
+- Its faster fog checks hand the game's own fog loop back if anything goes wrong in them (reveals are just slower).
+- Each game hook is installed on its own; if the save hook can't be, Party Sight stays off rather than risk its fog
+  being saved into the board.
+
 ## 0.8.2
 
 - Fog checks still running when you move to another board are cancelled (they kept pointing at the old board).

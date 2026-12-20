@@ -35,7 +35,7 @@ namespace PartySight
     {
         public const string Guid = "org.chibi.partysight";
         public const string Name = "Party Sight";
-        public const string Version = "0.8.2";
+        public const string Version = "0.8.3";
 
         // a zone is 16 tiles a side; its fog is 256 rows (MaskIndexYZ) of 16 cells along x, one bit each
         private const ushort FullRow = ushort.MaxValue;
@@ -43,6 +43,9 @@ namespace PartySight
         private const int PartyId = 0;
 
         internal static bool Active;
+        internal static BepInEx.Logging.ManualLogSource Log;
+        // set by a game hook that failed (see Stop): the plugin stops on its next frame
+        internal static string StopReason;
 
         private ConfigEntry<float> _refreshSeconds;
 
@@ -89,13 +92,69 @@ namespace PartySight
                 "Zone fog checks sent to the GPU each frame (the game sends one). Higher reveals faster after a move.");
             FastFogQueue.PerFrame = Mathf.Clamp(perFrame.Value, 1, 256);
             perFrame.SettingChanged += (_, __) => FastFogQueue.PerFrame = Mathf.Clamp(perFrame.Value, 1, 256);
+            Log = Logger;
             if (ZonesField == null || GetFowData == null || FowMaskField == null)
                 Logger.LogError("TaleSpire internals not found: this build is not one Party Sight knows");
-            new Harmony(Guid).PatchAll(typeof(PartySightPlugin).Assembly);
+            // each hook on its own, so one this TaleSpire version can't take leaves the others in and says which.
+            // Without the save hook Party Sight's own fog could be saved into the board for everyone: it stays off.
+            var harmony = new Harmony(Guid);
+            if (!Hook(harmony, typeof(NoSavedFog), "keeping its fog out of board saves"))
+            {
+                _broken = true;
+                Logger.LogError("Party Sight is off: without that hook its fog could be saved into the board.");
+            }
+            Hook(harmony, typeof(FastFogQueue), "faster fog checks (reveals will be slower)");
+            Hook(harmony, typeof(SkipFogMesh), "skipping the game's fog boxes (they may show while it is on)");
             Logger.LogInfo($"{Name} {Version} loaded");
         }
 
+        private bool Hook(Harmony harmony, System.Type patch, string what)
+        {
+            try
+            {
+                harmony.CreateClassProcessor(patch).Patch();
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                Logger.LogError($"Could not hook {patch.Name} ({what}): {e.Message}");
+                return false;
+            }
+        }
+
+        // Every frame's work goes through here: whatever a TaleSpire update breaks in it -- including a game method that
+        // is gone, which fails as Tick is first run, before any try inside it -- stops Party Sight once, puts back what
+        // it can, and leaves the game alone from then on.
         private void Update()
+        {
+            if (_broken) return;
+            try
+            {
+                if (StopReason != null) throw new System.InvalidOperationException(StopReason);
+                Tick();
+            }
+            catch (System.Exception e)
+            {
+                Stop(e);
+            }
+        }
+
+        private void Stop(System.Exception e)
+        {
+            _broken = true;
+            Active = false;
+            Logger.LogError($"Party Sight stopped (this TaleSpire version may have changed something it uses): {e}");
+            try
+            {
+                if (_board != null) Leave(_board);
+            }
+            catch (System.Exception again)
+            {
+                Logger.LogError($"Party Sight could not put everything back: {again.Message}");
+            }
+        }
+
+        private void Tick()
         {
             Board board = BoardSessionManager.Board;
             if (!ReferenceEquals(board, _board))
@@ -136,19 +195,8 @@ namespace PartySight
             if (Time.unscaledTime < _nextScan) return;
             _nextScan = Time.unscaledTime + Mathf.Clamp(_refreshSeconds.Value, 0.05f, 1f);
             var zones = (Zones)ZonesField.GetValue(board);
-            try
-            {
-                if (FogNewZones(zones) > 0) RequestPartyViews();
-                HidePass(board, zones);
-            }
-            catch (System.Exception e)
-            {
-                // a TaleSpire update that changed what this reads: say so once, put everything back, and stay off
-                Logger.LogError($"Party Sight stopped: {e}");
-                Leave(board);
-                Active = false;
-                _broken = true;
-            }
+            if (FogNewZones(zones) > 0) RequestPartyViews();
+            HidePass(board, zones);
         }
 
         // the GM's vision limits for this player: a synced per-player setting the game already keeps
@@ -436,7 +484,27 @@ namespace PartySight
         private static bool Usable => QueueField != null && CurrentField != null && DispatchMethod != null && UpdateMethod != null
                                       && DequeueMethod != null && CountProperty != null;
 
+        private static bool _failed;
+
+        // This replaces the game's own fog loop while Party Sight is on: anything that goes wrong in it hands the loop
+        // back to the game for good (reveals are slower, nothing breaks) rather than failing inside the game's update.
         private static bool Prefix()
+        {
+            if (_failed) return true;
+            try
+            {
+                return Run();
+            }
+            catch (System.Exception e)
+            {
+                _failed = true;
+                InFlight.Clear();
+                PartySightPlugin.Log?.LogError($"Party Sight's faster fog checks stopped; the game's own take over: {e.Message}");
+                return true;
+            }
+        }
+
+        private static bool Run()
         {
             // the game's own one-at-a-time loop, unless Party Sight is on or still finishing checks it started
             if (!Usable || (!PartySightPlugin.Active && InFlight.Count == 0)) return true;
@@ -468,14 +536,30 @@ namespace PartySight
     [HarmonyPatch(typeof(Zone), nameof(Zone.CollectDataForSector))]
     internal static class NoSavedFog
     {
+        // This runs inside the game's save: if it can't do its part it leaves the save exactly as the game made it (the
+        // save goes ahead) and stops Party Sight, which then lifts its fog, so later saves have none of it.
         private static void Postfix(Zone __instance, ref Zone.CollatedZoneData __result)
         {
-            if (__result.FowData == null
-                || !(PartySightPlugin.Owned.Contains(__instance) || PartySightPlugin.PreviousOwned.Contains(__instance))) return;
-            foreach (var (_, data) in __result.FowData) data.Dispose(); // the clones the save would have written
-            var r = __result;
-            __result = new Zone.CollatedZoneData(r.FullPersist, r.Coord, r.LastLayoutId, r.Placeables, r.Layouts, r.ScriptState,
+            try
+            {
+                Strip(__instance, ref __result);
+            }
+            catch (System.Exception e)
+            {
+                PartySightPlugin.StopReason = $"keeping its fog out of a board save failed: {e.Message}";
+            }
+        }
+
+        private static void Strip(Zone zone, ref Zone.CollatedZoneData result)
+        {
+            if (result.FowData == null
+                || !(PartySightPlugin.Owned.Contains(zone) || PartySightPlugin.PreviousOwned.Contains(zone))) return;
+            var r = result;
+            // the copy without fog first: if that can't be made, nothing has been disposed and the save is untouched
+            var stripped = new Zone.CollatedZoneData(r.FullPersist, r.Coord, r.LastLayoutId, r.Placeables, r.Layouts, r.ScriptState,
                 r.ScriptIdHeads, r.ScriptHashes, r.HideVolumes, r.GmBlocks, null, r.GlobalHistoryId, r.JobHandle);
+            foreach (var (_, data) in r.FowData) data.Dispose(); // the clones the save would have written
+            result = stripped;
         }
     }
 
